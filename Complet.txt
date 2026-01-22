@@ -1,0 +1,146 @@
+https://sqlitebrowser.org/dl/
+
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import os
+import pdfplumber
+import docx
+import spacy
+from sentence_transformers import SentenceTransformer, util
+
+# Extraction de texte
+def extraire_texte(chemin_fichier):
+    texte = ""
+    if chemin_fichier.endswith('.pdf'):
+        with pdfplumber.open(chemin_fichier) as pdf:
+            for page in pdf.pages:
+                texte += page.extract_text() or ""
+    elif chemin_fichier.endswith('.docx'):
+        doc = docx.Document(chemin_fichier)
+        texte = " ".join([parag.text for parag in doc.paragraphs])
+    else:
+        raise ValueError("Format de fichier non supporté")
+    return texte
+
+# Prétraitement du texte
+nlp = spacy.load("fr_core_news_sm")
+def pretraiter_texte(texte):
+    doc = nlp(texte.lower())
+    mots_filtrés = [token.lemma_ for token in doc if not token.is_stop and token.is_alpha]
+    return " ".join(mots_filtrés)
+
+# Vectorisation avec SentenceTransformer
+modele_bert = SentenceTransformer('all-mpnet-base-v2')
+def vectoriser_textes(textes):
+    return modele_bert.encode(textes, convert_to_tensor=True)
+
+# Calcul de similarité
+def calculer_similarite(vecteur1, vecteur2):
+    return util.pytorch_cos_sim(vecteur1, vecteur2).item()
+
+# Pondération
+def pondérer_texte(texte, mots_clés):
+    texte_tokens = texte.split()
+    for mot in mots_clés:
+        texte_tokens += [mot] * 3
+    return " ".join(texte_tokens)
+
+# Interface graphique
+def charger_cv():
+    fichiers = filedialog.askopenfilenames(
+        title="Sélectionner les fichiers CV",
+        filetypes=[("Fichiers PDF et DOCX", "*.pdf *.docx")]
+    )
+    fichiers_cv.clear()
+    fichiers_cv.extend(fichiers)
+    liste_fichiers.delete(0, tk.END)
+    for fichier in fichiers:
+        liste_fichiers.insert(tk.END, os.path.basename(fichier))
+
+def analyser_cv():
+    mots_clés = champ_mots_cles.get().strip().split(",")
+    if not mots_clés:
+        messagebox.showerror("Erreur", "Veuillez entrer au moins un mot-clé.")
+        return
+
+    textes_cv = []
+    noms_fichiers_valides = []
+    for fichier_cv in fichiers_cv:
+        if not os.path.exists(fichier_cv):
+            messagebox.showerror("Erreur", f"Fichier non trouvé : {fichier_cv}")
+            continue
+        texte = extraire_texte(fichier_cv)
+        if not texte.strip():
+            messagebox.showwarning("Attention", f"Fichier vide ou illisible : {fichier_cv}")
+            continue
+        texte_pretraite = pretraiter_texte(texte)
+        texte_pondéré = pondérer_texte(texte_pretraite, mots_clés)
+        textes_cv.append(texte_pondéré)
+        noms_fichiers_valides.append(fichier_cv)
+
+    if not textes_cv:
+        messagebox.showerror("Erreur", "Aucun texte de CV utilisable.")
+        return
+
+    description_poste = champ_description.get("1.0", tk.END).strip()
+    if not description_poste:
+        messagebox.showerror("Erreur", "Veuillez entrer une description du poste.")
+        return
+
+    description_poste_pondérée = pondérer_texte(pretraiter_texte(description_poste), mots_clés)
+    vecteurs_cv = vectoriser_textes(textes_cv)
+    vecteur_poste = vectoriser_textes([description_poste_pondérée])[0]
+
+    resultats.delete(*resultats.get_children())
+    for nom_fichier, vecteur_cv in zip(noms_fichiers_valides, vecteurs_cv):
+        similarite = calculer_similarite(vecteur_cv, vecteur_poste)
+        correspondance = "Faible" if similarite < 0.4 else "Modérée" if similarite <= 0.7 else "Forte"
+        resultats.insert("", "end", values=(os.path.basename(nom_fichier), f"{similarite:.4f}", correspondance))
+
+# Configuration de la fenêtre principale
+fenetre = tk.Tk()
+fenetre.title("Analyse de Similarité CV-Poste")
+fenetre.geometry("700x600")
+
+# Texte "by Mercier" en haut
+frame_titre = tk.Frame(fenetre)
+frame_titre.pack(pady=10)
+label_titre = tk.Label(frame_titre, text="by Mercier", font=("Arial", 16, "bold"))
+label_titre.pack()
+
+frame_top = tk.Frame(fenetre)
+frame_top.pack(pady=10)
+
+btn_charger = tk.Button(frame_top, text="Charger CV", command=charger_cv)
+btn_charger.pack(side=tk.LEFT, padx=5)
+
+liste_fichiers = tk.Listbox(frame_top, height=5, width=50)
+liste_fichiers.pack(side=tk.LEFT, padx=5)
+
+frame_middle = tk.Frame(fenetre)
+frame_middle.pack(pady=10)
+
+tk.Label(frame_middle, text="Description du poste :").pack(anchor="w")
+champ_description = tk.Text(frame_middle, height=5, width=80)
+champ_description.pack(pady=5)
+
+tk.Label(frame_middle, text="Mots-clés (séparés par des virgules) :").pack(anchor="w")
+champ_mots_cles = tk.Entry(frame_middle, width=80)
+champ_mots_cles.pack(pady=5)
+
+btn_analyser = tk.Button(frame_middle, text="Analyser Similarités", command=analyser_cv)
+btn_analyser.pack(pady=5)
+
+frame_bottom = tk.Frame(fenetre)
+frame_bottom.pack(pady=10)
+
+resultats = ttk.Treeview(frame_bottom, columns=("Fichier", "Similarité", "Correspondance"), show="headings", height=10)
+resultats.heading("Fichier", text="Fichier")
+resultats.heading("Similarité", text="Similarité")
+resultats.heading("Correspondance", text="Correspondance")
+resultats.pack()
+
+fichiers_cv = []
+
+fenetre.mainloop()
